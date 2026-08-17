@@ -1,0 +1,38 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Node/Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+frontend/.env*
+
+# Data & Uploads
+data/uploads/*
+data/raw_documents/*
+!data/uploads/.gitkeep
+!data/raw_documents/.gitkeep
+
+# SQLite Databases & temporary files
+langgraph_memory.db
+langgraph_memory.db-shm
+langgraph_memory.db-wal
+*.sqlite3
+*.db
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

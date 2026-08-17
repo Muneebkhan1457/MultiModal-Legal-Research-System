@@ -1,0 +1,21 @@
+fastapi
+uvicorn[standard]
+python-dotenv
+langdetect
+python-docx
+PyMuPDF
+mistralai
+pillow
+qdrant-client
+langgraph
+langchain
+langgraph-checkpoint-sqlite
+python-multipart
+ragas
+datasets
+jiwer
+rank-bm25
+sentence-transformers
+# Optional/Local OCR (requires C++ build tools on Windows):
+# paddlepaddle
+# paddleocr
