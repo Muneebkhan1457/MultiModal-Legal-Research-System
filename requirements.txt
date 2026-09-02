@@ -18,6 +18,7 @@ rank-bm25
 sentence-transformers
 litellm
 langfuse
+pytest
 # Optional/Local OCR (requires C++ build tools on Windows):
 # paddlepaddle
 # paddleocr
