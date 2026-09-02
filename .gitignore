@@ -36,3 +36,6 @@ langgraph_memory.db-wal
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Scratch & Temporary test scripts
+scratch/

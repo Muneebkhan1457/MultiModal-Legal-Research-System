@@ -1,5 +1,10 @@
 import { useState } from 'react';
 
+const cleanFilename = (path) => {
+  if (!path) return '';
+  return path.split(/[/\\]/).pop();
+};
+
 function ChatMessage({ role, content, confidence, language, abstained, citations = [], cross_references = [] }) {
   const [expandedCitation, setExpandedCitation] = useState(null);
   const [showCrossRefs, setShowCrossRefs] = useState(false);
@@ -80,27 +85,31 @@ function ChatMessage({ role, content, confidence, language, abstained, citations
               Citations ({citations.length})
             </p>
             <div className="flex flex-wrap gap-2">
-              {citations.map((cit, i) => (
-                <div key={i} className="relative">
-                  <button
-                    onClick={() => setExpandedCitation(expandedCitation === i ? null : i)}
-                    className="text-xs font-semibold bg-surface-container-high hover:bg-primary-container/20 text-primary px-3 py-1.5 rounded-full border border-outline-variant/30 transition-colors flex items-center gap-1"
-                  >
-                    <span className="material-symbols-outlined text-[14px]">description</span>
-                    [{i + 1}] {cit.source.split('/').pop() || cit.source}
-                  </button>
-                  {expandedCitation === i && cit.text && (
-                    <div 
-                      className={`absolute bottom-full left-0 mb-2 w-80 bg-surface-container-lowest border border-outline-variant/30 rounded-xl shadow-lg p-4 z-10 ${isUrdu ? 'text-right' : 'text-left'}`}
-                      dir={isUrdu ? 'rtl' : 'ltr'}
+              {citations.map((cit, i) => {
+                const rawSource = cit.source || '';
+                const displaySource = cleanFilename(rawSource);
+                return (
+                  <div key={i} className="relative">
+                    <button
+                      onClick={() => setExpandedCitation(expandedCitation === i ? null : i)}
+                      className="text-xs font-semibold bg-surface-container-high hover:bg-primary-container/20 text-primary px-3 py-1.5 rounded-full border border-outline-variant/30 transition-colors flex items-center gap-1"
                     >
-                      <p className="text-xs font-semibold text-on-surface-variant mb-1">Source: {cit.source}</p>
-                      {cit.court && <p className="text-xs text-on-surface-variant mb-1">{cit.court}{cit.year ? ` (${cit.year})` : ''}</p>}
-                      <p className="text-xs text-on-surface/80 leading-relaxed whitespace-pre-wrap">{cit.text}</p>
-                    </div>
-                  )}
-                </div>
-              ))}
+                      <span className="material-symbols-outlined text-[14px]">description</span>
+                      [{i + 1}] {displaySource}
+                    </button>
+                    {expandedCitation === i && cit.text && (
+                      <div 
+                        className={`absolute bottom-full left-0 mb-2 w-80 bg-surface-container-lowest border border-outline-variant/30 rounded-xl shadow-lg p-4 z-10 ${isUrdu ? 'text-right' : 'text-left'}`}
+                        dir={isUrdu ? 'rtl' : 'ltr'}
+                      >
+                        <p className="text-xs font-semibold text-on-surface-variant mb-1">Source: {displaySource}</p>
+                        {cit.court && <p className="text-xs text-on-surface-variant mb-1">{cit.court}{cit.year ? ` (${cit.year})` : ''}</p>}
+                        <p className="text-xs text-on-surface/80 leading-relaxed whitespace-pre-wrap">{cit.text}</p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

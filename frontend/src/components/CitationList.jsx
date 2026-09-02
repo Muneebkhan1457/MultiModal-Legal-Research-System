@@ -8,6 +8,11 @@ const TYPE_COLORS = {
 
 import { useState } from 'react';
 
+const cleanFilename = (path) => {
+  if (!path) return '';
+  return path.split(/[/\\]/).pop();
+};
+
 function CitationList({ citations }) {
   const [expandedIndex, setExpandedIndex] = useState(null);
 
@@ -26,7 +31,9 @@ function CitationList({ citations }) {
       </div>
       <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4">
         {citations.map((cit, i) => {
-          const label = cit.label || cit.source || `Citation ${i + 1}`;
+          const rawSource = cit.source || '';
+          const displaySource = cleanFilename(rawSource);
+          const label = cit.label || displaySource || `Citation ${i + 1}`;
           const docType = cit.doc_type || cit.type || 'Document';
           const colorClass = TYPE_COLORS[docType] || 'bg-primary-container';
           const isExpanded = expandedIndex === i;
@@ -55,13 +62,13 @@ function CitationList({ citations }) {
                 )}
                 {cit.source && (
                   <p className="text-xs text-on-surface-variant/50 mt-1 truncate" title={cit.source}>
-                    {cit.source.split('/').pop() || cit.source}
+                    {displaySource}
                   </p>
                 )}
               </div>
               {isExpanded && (
                 <div className="mx-2 mb-2 p-3 bg-surface-container-lowest rounded-lg border border-outline-variant/20 text-xs text-on-surface-variant space-y-2">
-                  {cit.source && <p><span className="font-semibold">Source:</span> {cit.source}</p>}
+                  {cit.source && <p><span className="font-semibold">Source:</span> {displaySource}</p>}
                   {cit.court && <p><span className="font-semibold">Court:</span> {cit.court}</p>}
                   {cit.year && <p><span className="font-semibold">Year:</span> {cit.year}</p>}
                   {cit.paragraph != null && <p><span className="font-semibold">Paragraph:</span> {cit.paragraph}</p>}

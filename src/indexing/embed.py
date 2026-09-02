@@ -17,12 +17,17 @@ class EmbedException(Exception):
     pass
 
 
+_mistral_client = None
+
 def _get_mistral_client() -> Mistral:
     """Initialize and return Mistral client with API key from environment."""
-    api_key = os.getenv("MISTRAL_API_KEY")
-    if not api_key:
-        raise EmbedException("MISTRAL_API_KEY not found in environment. Add it to .env file.")
-    return Mistral(api_key=api_key)
+    global _mistral_client
+    if _mistral_client is None:
+        api_key = os.getenv("MISTRAL_API_KEY")
+        if not api_key:
+            raise EmbedException("MISTRAL_API_KEY not found in environment. Add it to .env file.")
+        _mistral_client = Mistral(api_key=api_key)
+    return _mistral_client
 
 
 def embed_text(text: str, retry_count: int = 3) -> List[float]:

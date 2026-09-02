@@ -58,6 +58,8 @@ from dotenv import load_dotenv
 import os
 load_dotenv()
 
+from src.llm.gateway import chat_completion
+
 MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY")
 
 def _get_mistral_client():
@@ -413,12 +415,10 @@ def node_classifier(state: LangGraphState) -> LangGraphState:
 
     # Apply user/firm access scoping if provided
     user_id = state.get("user_id")
+    # Qdrant's search_similar_vectors natively filters by user_id payload matching,
+    # so multi-tenant access control is already securely enforced at the database level.
+    # We do not need to arbitrarily restrict collections here.
     access_scope = "full_access"
-    if user_id:
-        if "admin" in user_id.lower():
-            access_scope = "admin_access"
-        else:
-            access_scope = "limited_access"
 
     # Determine which collections to search and their priorities
     collection_scores = {}
@@ -426,32 +426,21 @@ def node_classifier(state: LangGraphState) -> LangGraphState:
     # Always search case_law as it's the most fundamental collection
     collection_scores["case_law"] = max(legal_score, 1)  # Minimum score of 1
 
-    # Add statutes if relevant keywords are found or language is Urdu
-    if statutory_score >= 1:
-        collection_scores["statutes"] = statutory_score
-    elif language == "urdu" or language == "mixed":
+    # Add statutes always, boost if keywords match or language is Urdu
+    if language == "urdu" or language == "mixed":
         collection_scores["statutes"] = max(1, statutory_score + 1)
+    else:
+        collection_scores["statutes"] = max(statutory_score, 1)
 
-    # Add client_documents for contracts or direct user queries
-    if contract_score >= 1 or (access_scope != "limited_access" and contract_score >= 0):
-        collection_scores["client_documents"] = contract_score if contract_score >= 1 else 1
+    # Add client_documents for client-specific queries. Since Qdrant handles ownership scoping,
+    # we can freely include it without requiring the user to be an admin or guess a keyword.
+    collection_scores["client_documents"] = max(contract_score, 1)
 
     # Sort by score (highest first)
     sorted_collections = sorted(collection_scores.items(), key=lambda x: x[1], reverse=True)
 
     # Create final collection configuration
     final_collection_list = [col[0] for col in sorted_collections]
-
-    # Apply access scope filtering
-    if access_scope == "limited_access":
-        # For limited access, only allow certain collections
-        # But allow client_documents if contract keywords were detected
-        limited_collections = []
-        for col in final_collection_list:
-            if col != "client_documents" or contract_score >= 1:
-                limited_collections.append(col)
-        if limited_collections:
-            final_collection_list = limited_collections
 
     # Create optimized collection filter
     optimized_filter = {
@@ -600,14 +589,6 @@ def node_hybrid_search(state: LangGraphState) -> LangGraphState:
     # Apply RRF (Reciprocal Rank Fusion) to combine results
     original_query = state.get("rewritten_query") or state.get("query", "")
     rrf_results = _apply_rrf_fusion(all_results, original_query)
-
-    # Filter results based on user access scope
-    user_id = state.get("user_id")
-    # Only filter out client_documents for non-admin users when classifier didn't explicitly include it
-    # (i.e., when no contract keywords were detected)
-    contract_score = state.get("collection_filter", {}).get("scoring", {}).get("contract_keywords", 0)
-    if user_id and "admin" not in user_id.lower() and contract_score == 0:
-        rrf_results = [r for r in rrf_results if r.get("collection") != "client_documents"]
 
     # Sort by relevance score
     rrf_results.sort(key=lambda x: x["relevance_score"], reverse=True)
@@ -1091,10 +1072,12 @@ def node_crag_grader(state: LangGraphState) -> LangGraphState:
         normalized_scores = raw_scores
     
     total_relevance = sum(normalized_scores)
-    max_possible = len(reranked_chunks) * 1.0
-
-    if max_possible > 0:
-        crag_score = total_relevance / max_possible
+    
+    # CRAG should represent our confidence that we have the answer.
+    # If even ONE chunk is highly relevant (score close to 1.0), we can answer the query.
+    # Averaging all chunks penalizes the score if irrelevant chunks are retrieved alongside the correct one.
+    if normalized_scores:
+        crag_score = max(normalized_scores)
     else:
         crag_score = 0.0
 
@@ -1436,18 +1419,17 @@ def _call_mistral_for_cross_reference(
     )
 
     try:
-        response = client.chat.complete(
-            model="mistral-small-latest",
+        response = chat_completion(
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.1,   # Low temperature for deterministic legal analysis
-            max_tokens=256,    # Short response — we only need the structured answer
+            max_tokens=256,    # Short response: we only need the structured answer
         )
         raw = response.choices[0].message.content.strip()
     except Exception as e:
-        _safe_print(f"    [CrossRef] Mistral call failed: {e}")
+        _safe_print(f"    [CrossRef] Gateway call failed: {e}")
         return {
             "conflict_found": False,
             "severity": "unknown",
@@ -1952,22 +1934,20 @@ def _generate_synthesized_response(state: LangGraphState, compressed_context: Li
             return "معاف کیجیے، آپ کے سوال سے متعلق کوئی قانونی دستاویز نہیں مل سکی۔ براہ کرم اپنا سوال مختلف انداز میں پوچھیں یا مزید دستاویزات اپ لوڈ کریں۔"
         return "I apologise, but no relevant legal documents were found for your query. Please rephrase your question or upload relevant documents."
 
-    client = _get_mistral_client()
+    # Call LiteLLM Gateway for answer synthesis
+    try:
+        return _call_mistral_for_answer(None, compressed_context, question, language)
+    except Exception as e:
+        _safe_print(f"    Gateway synthesis failed, using fallback: {e}")
 
-    if client:
-        try:
-            return _call_mistral_for_answer(client, compressed_context, question, language)
-        except Exception as e:
-            _safe_print(f"    Mistral synthesis failed, using fallback: {e}")
-
-    # Fallback
+    # Fallback message
     if language == "urdu":
         return "معاف کیجیے، اس وقت جواب تیار نہیں کیا جا سکا۔ براہ کرم بعد میں دوبارہ کوشش کریں۔"
     return "I apologise, but the answer could not be generated at this time. Please try again later."
 
 
 def _call_mistral_for_answer(client, compressed_context, question, language):
-    """Call Mistral chat API to synthesize a legal answer from context."""
+    """Call LiteLLM gateway to synthesize a legal answer from context."""
     context_parts = []
     for i, chunk in enumerate(compressed_context[:5]):
         text = chunk.get("text", chunk.get("compressed_text", ""))
@@ -1981,11 +1961,11 @@ def _call_mistral_for_answer(client, compressed_context, question, language):
         "You are a professional legal research assistant for the Pakistani judicial system. "
         "Answer the user's legal question using ONLY the provided document context. "
         "Rules:\n"
-        "1. Write as a senior legal professional — direct, authoritative, precise.\n"
+        "1. Write as a senior legal professional: direct, authoritative, precise.\n"
         "2. Reference cases and statutes by name naturally (e.g., 'In Muhammad Ali Khan v. Federation of Pakistan (2019), the Supreme Court held that...' or 'Section 54 of the Transfer of Property Act, 1882 requires...').\n"
         "3. ALWAYS cite the exact case name, court, year, and section where applicable.\n"
         "4. Use numbered references like [1], [2] in the answer text corresponding to the documents used.\n"
-        "5. Do NOT say 'based on the given context' or 'according to the retrieved documents' — just state the law directly.\n"
+        "5. Do NOT say 'based on the given context' or 'according to the retrieved documents' - just state the law directly.\n"
         "6. If the query involves cross-references between statutes and case law, explicitly draw connections.\n"
         "7. If insufficient information exists to fully answer, state what is known and what additional information would be needed.\n"
         "8. Format: crisp paragraphs, formal tone, precise citations."
@@ -1996,11 +1976,11 @@ def _call_mistral_for_answer(client, compressed_context, question, language):
             "آپ پاکستانی نظام انصاف کے ایک پیشہ ور قانونی ریسرچ اسسٹنٹ ہیں۔ "
             "صرف فراہم کردہ دستاویزات کا استعمال کرتے ہوئے صارف کے قانونی سوال کا جواب دیں۔ "
             "قواعد:\n"
-            "1. سینئر قانونی پیشہ ور کی طرح لکھیں — براہ راست، مستند، درست۔\n"
+            "1. سینئر قانونی پیشہ ور کی طرح لکھیں: براہ راست، مستند، درست۔\n"
             "2. مقدمات اور قوانین کو قدرتی طور پر ان کے نام سے پیش کریں۔\n"
             "3. ہمیشہ صحیح کیس کا نام، عدالت، سال اور سیکشن کا حوالہ دیں۔\n"
             "4. جواب میں [1]، [2] جیسے نمبر والے حوالے استعمال کریں۔\n"
-            "5. 'دیے گئے سیاق و سباق کی بنیاد پر' نہ کہیں — براہ راست قانون بیان کریں۔\n"
+            "5. 'دیے گئے سیاق و سباق کی بنیاد پر' نہ کہیں - براہ راست قانون بیان کریں۔\n"
             "6. اگر سوال میں قوانین اور مقدمات کے درمیان کراس ریفرنس شامل ہو تو واضح طور پر روابط بنائیں۔\n"
             "7. پیشہ ورانہ قانونی زبان میں مختصر پیراگراف میں لکھیں۔"
         )
@@ -2008,8 +1988,7 @@ def _call_mistral_for_answer(client, compressed_context, question, language):
     else:
         user_prompt = f"Context:\n{context_block}\n\nQuestion: {question}\n\nAnswer:"
 
-    response = client.chat.complete(
-        model="mistral-small-latest",
+    response = chat_completion(
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -2017,11 +1996,10 @@ def _call_mistral_for_answer(client, compressed_context, question, language):
         temperature=0.3,
         max_tokens=1024,
     )
-
     answer = response.choices[0].message.content.strip()
 
     if not answer:
-        raise ValueError("Mistral returned empty answer")
+        raise ValueError("Gateway returned empty answer")
 
     return answer
 
@@ -2410,6 +2388,41 @@ def _get_compiled_graph():
     return _COMPILED_GRAPH
 
 
+def _get_langfuse_handler(metadata: dict = None):
+    """Initialize Langfuse CallbackHandler if credentials exist in environment."""
+    pub = os.getenv("LANGFUSE_PUBLIC_KEY")
+    sec = os.getenv("LANGFUSE_SECRET_KEY")
+    host = os.getenv("LANGFUSE_HOST") or os.getenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
+    if not pub or not sec:
+        return None
+    try:
+        import sys
+        if "langchain.callbacks" not in sys.modules:
+            import langchain_core.callbacks as _cb
+            import langchain_core.agents as _ag
+            import langchain_core.documents as _doc
+            class _Schema:
+                agent = _ag
+                document = _doc
+            sys.modules["langchain.callbacks"] = _cb
+            sys.modules["langchain.callbacks.base"] = _cb.base
+            sys.modules["langchain.schema"] = _Schema()
+            sys.modules["langchain.schema.agent"] = _ag
+            sys.modules["langchain.schema.document"] = _doc
+
+        os.environ["LANGFUSE_HOST"] = host
+        from langfuse.callback import CallbackHandler
+        return CallbackHandler(
+            public_key=pub,
+            secret_key=sec,
+            host=host,
+            metadata=metadata or {},
+        )
+    except Exception as e:
+        _safe_print(f"[Langfuse] Notice: CallbackHandler init skipped: {e}")
+        return None
+
+
 def run_compiled_pipeline(
     query: str,
     conversation_id: str = None,
@@ -2420,7 +2433,7 @@ def run_compiled_pipeline(
     Run the pipeline via the real compiled LangGraph graph (with SqliteSaver checkpointing).
 
     This is the production entry point. It uses the correct node execution order:
-    0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 10 → 11 → 12 → 9 → 13 → 14
+    0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 10 -> 11 -> 12 -> 9 -> 13 -> 14
     (Node 9 runs after Node 12 so citation verification has the generated answer to inspect.)
 
     Args:
@@ -2438,14 +2451,35 @@ def run_compiled_pipeline(
     _safe_print("LANGGRAPH PIPELINE EXECUTION - COMPILED GRAPH MODE")
     _safe_print("=" * 70)
 
+    # Prompt injection check
+    from src.guardrails.checks import check_prompt_injection, redact_pii, add_disclaimer
+    injection_detected, matched_pattern = check_prompt_injection(query)
+
     initial_state = create_initial_state(query, conversation_id, user_id, message_id)
     start_time = time.time()
 
     graph = _get_compiled_graph()
 
+    # Langfuse callback handler for observability
+    metadata = {
+        "conversation_id": conversation_id or "default",
+        "user_id": user_id or "anonymous",
+        "injection_pattern_detected": injection_detected,
+    }
+    if matched_pattern:
+        metadata["injection_matched_pattern"] = matched_pattern
+
+    langfuse_handler = _get_langfuse_handler(metadata=metadata)
+
+    callbacks = []
+    if langfuse_handler:
+        callbacks.append(langfuse_handler)
+
     # LangGraph requires a config dict with thread_id for SqliteSaver checkpointing.
-    # conversation_id acts as the thread_id so per-conversation state is correctly isolated.
-    config = {"configurable": {"thread_id": conversation_id or "default"}}
+    config = {
+        "configurable": {"thread_id": conversation_id or "default"},
+        "callbacks": callbacks,
+    }
 
     try:
         final_state = graph.invoke(initial_state, config=config)
@@ -2455,6 +2489,46 @@ def run_compiled_pipeline(
         return run_sequential_pipeline(query, conversation_id, user_id, message_id)
 
     final_state["processing_time"] = round(time.time() - start_time, 2)
+
+    # Apply guardrails: PII redaction and legal disclaimer
+    raw_answer = final_state.get("generated_answer", "")
+    abstained = final_state.get("abstained", False) or final_state.get("should_abstain", False)
+
+    redacted_answer, redacted_items = redact_pii(raw_answer, query)
+    final_answer = add_disclaimer(redacted_answer, abstained)
+
+    final_state["generated_answer"] = final_answer
+    final_state["redacted_pii_items"] = redacted_items
+    final_state["injection_pattern_detected"] = injection_detected
+
+    # Tag trace with post-execution metadata and flush asynchronously
+    if langfuse_handler:
+        try:
+            language = final_state.get("answer_language", final_state.get("language", "unknown"))
+            tags = [f"lang:{language}", f"abstained:{abstained}"]
+            if redacted_items:
+                tags.append("pii_redacted:true")
+            else:
+                tags.append("pii_redacted:false")
+            if injection_detected:
+                tags.append("injection_detected:true")
+
+            if hasattr(langfuse_handler, "trace") and langfuse_handler.trace:
+                langfuse_handler.trace.update(
+                    tags=tags,
+                    metadata={
+                        "abstained": abstained,
+                        "language": language,
+                        "crag_score": final_state.get("crag_score", 0.0),
+                        "hitl_decision": final_state.get("hitl_decision", "unknown"),
+                        "pii_redacted": bool(redacted_items),
+                        "redacted_count": len(redacted_items),
+                        "injection_pattern_detected": injection_detected,
+                    }
+                )
+            langfuse_handler.flush()
+        except Exception:
+            pass
 
     _safe_print(f"\n" + "=" * 70)
     _safe_print(f"PIPELINE COMPLETED in {final_state['processing_time']:.2f}s")
@@ -2488,6 +2562,9 @@ def run_sequential_pipeline(query: str, conversation_id: str = None, user_id: st
     _safe_print("LANGGRAPH PIPELINE EXECUTION - SEQUENTIAL MODE")
     _safe_print("=" * 70)
 
+    from src.guardrails.checks import check_prompt_injection, redact_pii, add_disclaimer
+    injection_detected, _ = check_prompt_injection(query)
+
     # Create initial state
     from src.graph.state import create_initial_state
     state = create_initial_state(query, conversation_id, user_id, message_id)
@@ -2508,7 +2585,7 @@ def run_sequential_pipeline(query: str, conversation_id: str = None, user_id: st
         ("node_10_cross_reference", node_cross_reference),
         ("node_11_context_compression", node_context_compression),
         ("node_12_answer_generation", node_answer_generation),
-        ("node_9_citation_verification", node_citation_verification),  # MOVED AFTER answer generation
+        ("node_9_citation_verification", node_citation_verification),
         ("node_13_hitl_review", node_hitl_review),
         ("node_14_short_term_memory_save", node_short_term_memory_save),
     ]
@@ -2526,6 +2603,17 @@ def run_sequential_pipeline(query: str, conversation_id: str = None, user_id: st
 
     # Add total processing time
     state["processing_time"] = round(time.time() - start_time, 2)
+
+    # Apply guardrails
+    raw_answer = state.get("generated_answer", "")
+    abstained = state.get("abstained", False) or state.get("should_abstain", False)
+
+    redacted_answer, redacted_items = redact_pii(raw_answer, query)
+    final_answer = add_disclaimer(redacted_answer, abstained)
+
+    state["generated_answer"] = final_answer
+    state["redacted_pii_items"] = redacted_items
+    state["injection_pattern_detected"] = injection_detected
 
     _safe_print(f"\n======================================================================")
     _safe_print(f"PIPELINE COMPLETED in {state['processing_time']:.2f}s")

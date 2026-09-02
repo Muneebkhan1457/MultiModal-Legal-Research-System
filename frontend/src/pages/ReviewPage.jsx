@@ -8,6 +8,30 @@ function ReviewPage() {
   const [editingId, setEditingId] = useState(null);
   const [editText, setEditText] = useState('');
 
+  const renderTextWithLinks = (text) => {
+    if (!text) return null;
+    const parts = text.split(/(data[\\/]+uploads[\\/]+[a-zA-Z0-9_.-]+)/g);
+    return parts.map((part, index) => {
+      if (part.match(/^data[\\/]+uploads[\\/]+/)) {
+        const filename = part.replace(/^data[\\/]+uploads[\\/]+/, '');
+        const url = `${import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'}/data/uploads/${filename}`;
+        return (
+          <a
+            key={index}
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-secondary hover:underline break-all font-mono text-sm bg-secondary/10 px-1 py-0.5 rounded"
+            dir="ltr"
+          >
+            {filename}
+          </a>
+        );
+      }
+      return <span key={index}>{part}</span>;
+    });
+  };
+
   async function fetchReviews() {
     try {
       setLoading(true);
@@ -205,10 +229,10 @@ function ReviewPage() {
                     />
                   ) : (
                     <div
-                      className="bg-surface-container p-4 rounded-md text-base text-primary leading-relaxed"
+                      className="bg-surface-container p-4 rounded-md text-base text-primary leading-relaxed whitespace-pre-wrap"
                       dir={item.language === 'urdu' ? 'rtl' : 'ltr'}
                     >
-                      {item.answer}
+                      {renderTextWithLinks(item.answer)}
                     </div>
                   )}
                 </div>

@@ -16,6 +16,8 @@ datasets
 jiwer
 rank-bm25
 sentence-transformers
+litellm
+langfuse
 # Optional/Local OCR (requires C++ build tools on Windows):
 # paddlepaddle
 # paddleocr

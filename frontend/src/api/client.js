@@ -1,6 +1,6 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
-async function fetchWithTimeout(url, options, timeout = 30000) {
+async function fetchWithTimeout(url, options, timeout = 180000) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeout);
   try {
@@ -19,7 +19,7 @@ export async function uploadDocument(file, collection = 'client_documents') {
   const res = await fetchWithTimeout(`${API_BASE}/documents/upload`, {
     method: 'POST',
     body: formData,
-  });
+  }, 60000);
 
   if (!res.ok) {
     const err = await res.json();
@@ -30,7 +30,7 @@ export async function uploadDocument(file, collection = 'client_documents') {
 }
 
 export async function getDocumentStatus(documentId) {
-  const res = await fetchWithTimeout(`${API_BASE}/documents/${documentId}/status`);
+  const res = await fetchWithTimeout(`${API_BASE}/documents/${documentId}/status`, {}, 15000);
 
   if (!res.ok) {
     const err = await res.json();
@@ -46,11 +46,12 @@ export async function sendChatMessage(message, conversationId = null) {
     body.conversation_id = conversationId;
   }
 
+  // Pipeline takes 60-90s. Use 3-minute timeout to avoid premature abort.
   const res = await fetchWithTimeout(`${API_BASE}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }, 180000);
 
   if (!res.ok) {
     const err = await res.json();

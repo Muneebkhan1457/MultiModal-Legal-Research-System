@@ -24,13 +24,18 @@ _COLLECTIONS = ["case_law", "statutes", "client_documents"]
 _VECTOR_SIZE = 1024  # mistral-embed dimension
 
 
+_qdrant_client = None
+
 def _get_qdrant_client(timeout: int = 60) -> QdrantClient:
     """Initialize and return Qdrant Cloud client with a timeout."""
-    url = os.getenv("QDRANT_URL")
-    api_key = os.getenv("QDRANT_API_KEY")
-    if not url or not api_key:
-        raise QdrantException("QDRANT_URL and QDRANT_API_KEY must be set in .env file.")
-    return QdrantClient(url=url, api_key=api_key, timeout=timeout)
+    global _qdrant_client
+    if _qdrant_client is None:
+        url = os.getenv("QDRANT_URL")
+        api_key = os.getenv("QDRANT_API_KEY")
+        if not url or not api_key:
+            raise QdrantException("QDRANT_URL and QDRANT_API_KEY must be set in .env file.")
+        _qdrant_client = QdrantClient(url=url, api_key=api_key, timeout=timeout)
+    return _qdrant_client
 
 
 def _ensure_collections_exist(client: QdrantClient = None) -> None:
@@ -226,8 +231,8 @@ def delete_document_points(document_id: str, source_file: str, collection: str, 
     """Delete all Qdrant points belonging to a specific document.
 
     Args:
-        document_id: The document ID (e.g., doc_abc123).
-        source_file: The source file path stored in chunk payload.
+        document_id: The document ID (e.g., doc_abc123). Used as prefix to find matching points.
+        source_file: The source file path stored in chunk payload (fallback).
         collection: Qdrant collection name (case_law, statutes, client_documents).
         client: Optional pre-initialized QdrantClient.
 
@@ -239,22 +244,20 @@ def delete_document_points(document_id: str, source_file: str, collection: str, 
     if collection not in _COLLECTIONS:
         raise QdrantException(f"Invalid collection: {collection}")
 
+    # Scroll all points in the collection and match by document_id prefix in source_file.
+    # This is robust to the physical file being already deleted from disk.
     from qdrant_client.http import models
-    points, _ = client.scroll(
+    all_points, _ = client.scroll(
         collection_name=collection,
-        scroll_filter=models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="source_file",
-                    match=models.MatchValue(value=source_file),
-                ),
-            ]
-        ),
-        limit=100,
+        limit=500,
+        with_payload=True,
     )
-    if not points:
+    point_ids = [
+        p.id for p in all_points
+        if document_id in p.payload.get("source_file", "")
+    ]
+    if not point_ids:
         return 0
-    point_ids = [p.id for p in points]
     client.delete(collection_name=collection, points_selector=models.PointIdsList(points=point_ids))
     return len(point_ids)
 

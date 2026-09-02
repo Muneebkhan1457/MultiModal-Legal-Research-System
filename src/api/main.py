@@ -2,7 +2,9 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
+import os
 
 from src.api.routes import documents, chat, review
 
@@ -21,6 +23,9 @@ app.add_middleware(
 app.include_router(documents.router, prefix="/documents", tags=["documents"])
 app.include_router(chat.router, prefix="/chat", tags=["chat"])
 app.include_router(review.router, prefix="/review", tags=["review"])
+
+if os.path.exists("data/uploads"):
+    app.mount("/data/uploads", StaticFiles(directory="data/uploads"), name="uploads")
 
 
 @app.exception_handler(StarletteHTTPException)
